@@ -50,6 +50,8 @@ class _MainDashboardState extends State<MainDashboard> {
   StreamSubscription<UserAccelerometerEvent>? _sensorSubscription;
   final List<double> _zAxisBuffer = [];
   bool _isAnalyzingHardwareHazard = false;
+  bool _isNavigating = false;
+  String _fuelSavingsText = "";
 
   Future<void> _searchLocation(String query) async {
     if (query.isEmpty) return;
@@ -194,11 +196,22 @@ class _MainDashboardState extends State<MainDashboard> {
         ),
       );
       
+      setState(() {
+        _markers.add(
+          Marker(
+            point: destination,
+            width: 40,
+            height: 40,
+            child: const Icon(Icons.thunderstorm, color: Colors.orange, size: 40),
+          )
+        );
+      });
+
       if (_availableRoutes.length > 1) {
         setState(() {
-          int ecoIdx = _availableRoutes.indexWhere((r) => r.isEcoRoute);
-          _activeRouteIndex = ecoIdx != -1 ? ecoIdx : 0;
-          _drawRoute(_availableRoutes[_activeRouteIndex]);
+          _activeRouteIndex = 1; // Force alternative route
+          _fuelSavingsText = "Weather Detour Active: Alternative Path Selected";
+          _drawAllRoutes();
         });
       }
     }
@@ -266,8 +279,26 @@ class _MainDashboardState extends State<MainDashboard> {
     });
     
     if (_availableRoutes.isNotEmpty) {
-      _activeRouteIndex = 0; // Default to primary/fastest
-      _drawRoute(_availableRoutes[_activeRouteIndex]);
+      if (_availableRoutes.length > 1) {
+        int ecoIdx = _availableRoutes.indexWhere((r) => r.isEcoRoute);
+        _activeRouteIndex = ecoIdx != -1 ? ecoIdx : 0;
+        
+        var maxFuelRoute = _availableRoutes.reduce(
+          (a, b) => a.fuelConsumptionMicroliters > b.fuelConsumptionMicroliters ? a : b
+        );
+        var activeRoute = _availableRoutes[_activeRouteIndex];
+        int saved = maxFuelRoute.fuelConsumptionMicroliters - activeRoute.fuelConsumptionMicroliters;
+        if (saved > 0) {
+           _fuelSavingsText = "Eco-Route Selected: Saved ${(saved / 1000000.0).toStringAsFixed(2)} Liters of fuel";
+        } else {
+           _fuelSavingsText = "";
+        }
+      } else {
+        _activeRouteIndex = 0;
+        _fuelSavingsText = "";
+      }
+
+      _drawAllRoutes();
       _checkLiveWeather(_destination!);
     } else {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -276,23 +307,37 @@ class _MainDashboardState extends State<MainDashboard> {
     }
   }
 
-  void _drawRoute(RouteResult route) {
-    List<PointLatLng> decoded = PolylinePoints.decodePolyline(route.encodedPolyline);
-    List<LatLng> points = decoded.map((p) => LatLng(p.latitude, p.longitude)).toList();
+  void _drawAllRoutes() {
+    if (_availableRoutes.isEmpty) return;
 
     setState(() {
       _polylines.clear();
+      
+      if (_availableRoutes.length > 1) {
+        int ghostIndex = _activeRouteIndex == 0 ? 1 : 0;
+        RouteResult ghostRoute = _availableRoutes[_availableRoutes.length > 1 ? ghostIndex : 0]; // Safety guard
+        
+        _polylines.add(
+          Polyline(
+            points: ghostRoute.routePoints,
+            color: Colors.red.withAlpha(128),
+            strokeWidth: 5.0,
+          ),
+        );
+      }
+
+      RouteResult active = _availableRoutes[_activeRouteIndex];
       _polylines.add(
         Polyline(
-          points: points,
-          color: route.isEcoRoute ? Colors.green : Colors.blue,
+          points: active.routePoints,
+          color: Colors.green, // Solid green primary
           strokeWidth: 5.0,
         ),
       );
     });
     
-    if (points.isNotEmpty) {
-      final bounds = LatLngBounds.fromPoints(points);
+    if (_polylines.isNotEmpty) {
+      final bounds = LatLngBounds.fromPoints(_polylines.last.points);
       Future.delayed(const Duration(milliseconds: 100), () {
         if (mounted) {
            mapController.fitCamera(CameraFit.bounds(bounds: bounds, padding: const EdgeInsets.all(50)));
@@ -303,28 +348,35 @@ class _MainDashboardState extends State<MainDashboard> {
 
   @override
   Widget build(BuildContext context) {
-    double fuelSavedLiters = 0.0;
-    
-    if (_availableRoutes.length > 1) {
-      var ecoRoute = _availableRoutes.firstWhere(
-        (r) => r.isEcoRoute, 
-        orElse: () => _availableRoutes[0]
-      );
-      var maxFuelRoute = _availableRoutes.reduce(
-        (a, b) => a.fuelConsumptionMicroliters > b.fuelConsumptionMicroliters ? a : b
-      );
-      
-      int savedMicroLiters = maxFuelRoute.fuelConsumptionMicroliters - ecoRoute.fuelConsumptionMicroliters;
-      if (savedMicroLiters > 0 && _availableRoutes[_activeRouteIndex].isEcoRoute) {
-        fuelSavedLiters = savedMicroLiters / 1000000.0; 
-      }
-    }
-
     return Scaffold(
       appBar: AppBar(
         title: const Text('TerraMetrics Map', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
         backgroundColor: Colors.green.shade800,
         iconTheme: const IconThemeData(color: Colors.white),
+      ),
+      floatingActionButton: FloatingActionButton(
+        onPressed: () async {
+          setState(() => _isLoading = true);
+          Position? pos = await LocationService().getCurrentLocation();
+          if (pos != null && mounted) {
+            setState(() {
+              _origin = LatLng(pos.latitude, pos.longitude);
+              _instructionText = "Tap map to set Destination";
+              _markers.add(
+                Marker(
+                  point: _origin!,
+                  width: 40,
+                  height: 40,
+                  child: const Icon(Icons.location_on, color: Colors.blueAccent, size: 40),
+                )
+              );
+            });
+            mapController.move(_origin!, 15.0);
+          }
+          if (mounted) setState(() => _isLoading = false);
+        },
+        backgroundColor: Colors.white,
+        child: const Icon(Icons.my_location, color: Colors.blueAccent),
       ),
       body: Stack(
         children: [
@@ -367,10 +419,11 @@ class _MainDashboardState extends State<MainDashboard> {
                       const SizedBox(width: 12),
                       Expanded(
                         child: TextField(
+                          readOnly: _isNavigating,
                           decoration: InputDecoration(
-                            hintText: _instructionText == "Tap map to set Origin" ? "Search here..." : _instructionText,
+                            hintText: _isNavigating ? "Navigation Active: Eco-Route" : (_instructionText == "Tap map to set Origin" ? "Search here..." : _instructionText),
                             border: InputBorder.none,
-                            hintStyle: const TextStyle(color: Colors.grey),
+                            hintStyle: TextStyle(color: _isNavigating ? Colors.green : Colors.grey, fontWeight: _isNavigating ? FontWeight.bold : FontWeight.normal),
                           ),
                           style: const TextStyle(color: Colors.black87),
                           textInputAction: TextInputAction.search,
@@ -395,9 +448,10 @@ class _MainDashboardState extends State<MainDashboard> {
             left: 10,
             right: 10,
             child: Column(
+              mainAxisSize: MainAxisSize.min, // Fix: Prevent column from expanding vertically and swallowing map touches
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                if (fuelSavedLiters > 0)
+                if (_availableRoutes.isNotEmpty && _fuelSavingsText.isNotEmpty)
                   Card(
                     color: Colors.green.shade100,
                     margin: const EdgeInsets.only(bottom: 10),
@@ -409,11 +463,40 @@ class _MainDashboardState extends State<MainDashboard> {
                           const Icon(Icons.eco, color: Colors.green),
                           const SizedBox(width: 8),
                           Text(
-                            'Eco-Route Active: ${fuelSavedLiters.toStringAsFixed(2)} L saved!',
-                            style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.green, fontSize: 16),
+                            _fuelSavingsText,
+                             style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.green, fontSize: 16),
                           ),
                         ],
                       ),
+                    ),
+                  ),
+                if (_availableRoutes.isNotEmpty)
+                  ElevatedButton(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: _isNavigating ? Colors.red : Colors.blue,
+                      padding: const EdgeInsets.symmetric(vertical: 16),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                    ),
+                    onPressed: () {
+                      setState(() {
+                        if (_isNavigating) {
+                          _isNavigating = false;
+                          _instructionText = "Route Active";
+                          if (_polylines.isNotEmpty) {
+                            final bounds = LatLngBounds.fromPoints(_polylines.first.points);
+                            mapController.fitCamera(CameraFit.bounds(bounds: bounds, padding: const EdgeInsets.all(50)));
+                          }
+                        } else {
+                          _isNavigating = true;
+                          if (_origin != null) {
+                            mapController.move(_origin!, 17.0);
+                          }
+                        }
+                      });
+                    },
+                    child: Text(
+                      _isNavigating ? "End Route" : "Start Driving",
+                      style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.white),
                     ),
                   ),
               ],

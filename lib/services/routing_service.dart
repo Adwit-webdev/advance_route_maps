@@ -3,14 +3,14 @@ import 'package:http/http.dart' as http;
 import 'package:latlong2/latlong.dart';
 
 class RouteResult {
-  final String encodedPolyline;
+  final List<LatLng> routePoints;
   final String duration;
   final int distanceMeters;
   final int fuelConsumptionMicroliters;
   final bool isEcoRoute;
 
   RouteResult({
-    required this.encodedPolyline,
+    required this.routePoints,
     required this.duration,
     required this.distanceMeters,
     required this.fuelConsumptionMicroliters,
@@ -34,48 +34,44 @@ class RoutingService {
   RoutingService({this.apiKey});
 
   Future<List<RouteResult>> getRoutes(LatLng origin, LatLng destination) async {
+    print('--- ROUTING DIAGNOSTIC ---');
+    print('API Key being used: $apiKey');
     if (apiKey == null || apiKey!.isEmpty) {
-      print('Warning: OpenRouteService API key is missing.');
+      print('API Key is empty! .env failed to load');
       return [];
     }
 
-    final String url = 'https://api.openrouteservice.org/v2/directions/driving-car/json';
-
-    final Map<String, dynamic> body = {
-      "coordinates": [
-        [origin.longitude, origin.latitude],
-        [destination.longitude, destination.latitude]
-      ],
-      "alternative_routes": {
-        "target_count": 2,
-        "weight_factor": 1.4
-      }
-    };
+    final String url = 'https://api.openrouteservice.org/v2/directions/driving-car?api_key=${apiKey!}&start=${origin.longitude},${origin.latitude}&end=${destination.longitude},${destination.latitude}';
+    print('ORS Request URL: $url');
 
     try {
-      final response = await http.post(
+      final response = await http.get(
         Uri.parse(url),
         headers: {
-          'Authorization': apiKey!,
-          'Content-Type': 'application/json',
           'Accept': 'application/json, application/geo+json, application/gpx+xml, img/png; charset=utf-8'
         },
-        body: json.encode(body),
       );
+
+      print('ORS Response Status: ${response.statusCode}');
 
       if (response.statusCode == 200) {
         final data = json.decode(response.body);
-        final routesList = data['routes'] as List<dynamic>?;
+        final featuresList = data['features'] as List<dynamic>?;
 
-        if (routesList == null || routesList.isEmpty) return [];
+        if (featuresList == null || featuresList.isEmpty) return [];
 
         List<RouteResult> finalRoutes = [];
 
-        for (int i = 0; i < routesList.length; i++) {
-          final routeData = routesList[i];
-          final String polyline = routeData['geometry'];
-          final double distanceDouble = routeData['summary']['distance'].toDouble(); // meters
-          final double durationDouble = routeData['summary']['duration'].toDouble(); // seconds
+        for (int i = 0; i < featuresList.length; i++) {
+          final featureData = featuresList[i];
+          final geometryCoordinates = featureData['geometry']['coordinates'] as List<dynamic>;
+          
+          final List<LatLng> parsedPoints = geometryCoordinates.map((coord) {
+            return LatLng(coord[1].toDouble(), coord[0].toDouble());
+          }).toList();
+
+          final double distanceDouble = featureData['properties']['summary']['distance'].toDouble(); // meters
+          final double durationDouble = featureData['properties']['summary']['duration'].toDouble(); // seconds
           
           final int distance = distanceDouble.round();
           final int durationMins = (durationDouble / 60).round();
@@ -84,7 +80,7 @@ class RoutingService {
 
           finalRoutes.add(
             RouteResult(
-              encodedPolyline: polyline,
+              routePoints: parsedPoints,
               duration: '$durationMins mins',
               distanceMeters: distance,
               fuelConsumptionMicroliters: totalFuel,
@@ -106,7 +102,7 @@ class RoutingService {
           for (int i = 0; i < finalRoutes.length; i++) {
             if (i == minFuelIndex) {
               finalRoutes[i] = RouteResult(
-                encodedPolyline: finalRoutes[i].encodedPolyline,
+                routePoints: finalRoutes[i].routePoints,
                 duration: finalRoutes[i].duration,
                 distanceMeters: finalRoutes[i].distanceMeters,
                 fuelConsumptionMicroliters: finalRoutes[i].fuelConsumptionMicroliters,
@@ -118,10 +114,12 @@ class RoutingService {
 
         return finalRoutes;
       } else {
-        print('ORS Error: ${response.statusCode} - ${response.body}');
+        print('❌ ORS ROUTING FAILED ❌');
+        print('Status Code: ${response.statusCode}');
+        print('Response Body: ${response.body}');
       }
     } catch (e) {
-      print('Error fetching ORS routes: $e');
+      print('🔥 CRITICAL PARSING ERROR: $e');
     }
 
     return [];
